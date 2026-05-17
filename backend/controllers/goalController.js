@@ -96,9 +96,15 @@ const getGoals = async (req, res) => {
         }
 
         else if (req.user.role === "manager") {
+            const User = require("../models/User");
+            const teamMembers = await User.find({ managerId: req.user._id }).select('_id');
+            const teamMemberIds = teamMembers.map(m => m._id);
 
             goals = await Goal.find({
-                managerId: req.user._id
+                $or: [
+                    { managerId: req.user._id },
+                    { employeeId: { $in: teamMemberIds } }
+                ]
             })
                 .populate(
                     "employeeId",
@@ -109,7 +115,6 @@ const getGoals = async (req, res) => {
                     "name email department"
                 )
                 .sort({ createdAt: -1 });
-
         }
         else if (req.user.role === "admin") {
 
@@ -173,17 +178,17 @@ const getGoalById = async (req, res) => {
             });
 
         }
-        if (
-            req.user.role === "manager" &&
-            goal.managerId &&
-            goal.managerId._id.toString() !==
-            req.user._id.toString()
-        ) {
-
-            return res.status(403).json({
-                message: "Access denied"
-            });
-
+        if (req.user.role === "manager") {
+            const User = require("../models/User");
+            const employee = await User.findById(goal.employeeId._id);
+            const isAssignedManager = goal.managerId && goal.managerId._id.toString() === req.user._id.toString();
+            const isEmployeeManager = employee && employee.managerId && employee.managerId.toString() === req.user._id.toString();
+            
+            if (!isAssignedManager && !isEmployeeManager) {
+                return res.status(403).json({
+                    message: "Access denied"
+                });
+            }
         }
 
         res.status(200).json(goal);
@@ -204,7 +209,15 @@ const updateGoal = async (req, res) => {
         if (!goal) return res.status(404).json({ message: "Goal not found" });
 
         const isEmployeeOwner = req.user.role === 'employee' && goal.employeeId.toString() === req.user._id.toString() && !goal.locked && ["draft", "rejected"].includes(goal.approvalStatus);
-        const isManagerOwner = req.user.role === 'manager' && goal.managerId && goal.managerId.toString() === req.user._id.toString() && goal.approvalStatus === 'submitted';
+        
+        let isManagerOwner = false;
+        if (req.user.role === 'manager' && goal.approvalStatus === 'submitted') {
+            const User = require("../models/User");
+            const employee = await User.findById(goal.employeeId);
+            const isAssignedManager = goal.managerId && goal.managerId.toString() === req.user._id.toString();
+            const isEmployeeManager = employee && employee.managerId && employee.managerId.toString() === req.user._id.toString();
+            isManagerOwner = isAssignedManager || isEmployeeManager;
+        }
         
         if (!isEmployeeOwner && !isManagerOwner) {
             return res.status(403).json({ message: "Not authorized to update this goal in its current status" });
@@ -328,7 +341,7 @@ const submitGoals = async (req, res) => {
 
         await Goal.updateMany(
             { employeeId: req.user._id, approvalStatus: { $in: ["draft", "rejected"] } },
-            { $set: { approvalStatus: "submitted", locked: true } }
+            { $set: { approvalStatus: "submitted", locked: true, managerId: req.user.managerId } }
         );
         await AuditLog.create({ action: "SUBMIT", entityType: "User", entityId: req.user._id, performedBy: req.user._id, newValue: "Goals submitted" });
 
@@ -374,17 +387,15 @@ const approveGoal = async (req, res) => {
 
         }
 
-        if (
-            goal.managerId &&
-            goal.managerId.toString() !==
-            req.user._id.toString()
-        ) {
+        const User = require("../models/User");
+        const employee = await User.findById(goal.employeeId);
+        const isAssignedManager = goal.managerId && goal.managerId.toString() === req.user._id.toString();
+        const isEmployeeManager = employee && employee.managerId && employee.managerId.toString() === req.user._id.toString();
 
+        if (!isAssignedManager && !isEmployeeManager) {
             return res.status(403).json({
-                message:
-                    "Not authorized to approve this goal"
+                message: "Not authorized to approve this goal"
             });
-
         }
 
         goal.approvalStatus = "approved";
@@ -434,17 +445,15 @@ const rejectGoal = async (req, res) => {
 
         }
 
-        if (
-            goal.managerId &&
-            goal.managerId.toString() !==
-            req.user._id.toString()
-        ) {
+        const User = require("../models/User");
+        const employee = await User.findById(goal.employeeId);
+        const isAssignedManager = goal.managerId && goal.managerId.toString() === req.user._id.toString();
+        const isEmployeeManager = employee && employee.managerId && employee.managerId.toString() === req.user._id.toString();
 
+        if (!isAssignedManager && !isEmployeeManager) {
             return res.status(403).json({
-                message:
-                    "Not authorized to reject this goal"
+                message: "Not authorized to reject this goal"
             });
-
         }
 
         goal.approvalStatus = "rejected";
@@ -596,14 +605,17 @@ const getQuarterlyUpdates = async (
             });
         }
 
-        if (
-            req.user.role === "manager" &&
-            goal.managerId &&
-            goal.managerId.toString() !== req.user._id.toString()
-        ) {
-            return res.status(403).json({
-                message: "Access denied"
-            });
+        if (req.user.role === "manager") {
+            const User = require("../models/User");
+            const employee = await User.findById(goal.employeeId);
+            const isAssignedManager = goal.managerId && goal.managerId.toString() === req.user._id.toString();
+            const isEmployeeManager = employee && employee.managerId && employee.managerId.toString() === req.user._id.toString();
+
+            if (!isAssignedManager && !isEmployeeManager) {
+                return res.status(403).json({
+                    message: "Access denied"
+                });
+            }
         }
 
         res.status(200).json(
@@ -625,7 +637,12 @@ const addManagerCheckinComment = async (req, res) => {
         const goal = await Goal.findById(req.params.id);
         if (!goal) return res.status(404).json({ message: "Goal not found" });
 
-        if (goal.managerId && goal.managerId.toString() !== req.user._id.toString()) {
+        const User = require("../models/User");
+        const employee = await User.findById(goal.employeeId);
+        const isAssignedManager = goal.managerId && goal.managerId.toString() === req.user._id.toString();
+        const isEmployeeManager = employee && employee.managerId && employee.managerId.toString() === req.user._id.toString();
+
+        if (!isAssignedManager && !isEmployeeManager) {
             return res.status(403).json({ message: "Access denied" });
         }
 

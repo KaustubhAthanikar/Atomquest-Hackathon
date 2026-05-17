@@ -65,6 +65,12 @@ const assignManager = async (req, res) => {
     employee.managerId = managerId;
     await employee.save();
 
+    const Goal = require("../models/Goal");
+    await Goal.updateMany(
+      { employeeId: employee._id },
+      { $set: { managerId: managerId } }
+    );
+
     await AuditLog.create({ action: "UPDATE", entityType: "User", entityId: employee._id, performedBy: req.user._id, newValue: `Assigned manager ${manager.name} to ${employee.name}` });
 
     res.status(200).json(employee);
